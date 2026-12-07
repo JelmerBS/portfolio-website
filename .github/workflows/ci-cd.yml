@@ -1,95 +1,157 @@
-# Eén workflow met drie jobs: verify -> publish -> deploy.
-# Een mislukte test of build in verify blokkeert publish en deploy.
-name: Portfolio CI/CD
+# Gebaseerd op het lesvoorbeeld MovieLab (les 11/12), aangepast voor SQL Server / Azure SQL Database.
+# Drie jobs: verify -> publish -> deploy. Een mislukte test of build blokkeert het publiceren.
+name: Portfolio CI en CD
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
-  pull_request:
-  workflow_dispatch:        # handmatig starten via het tabblad Actions
+  workflow_dispatch:
 
-# id-token: write is nodig om zonder wachtwoord bij Azure in te loggen (OIDC).
 permissions:
-  id-token: write
   contents: read
 
+concurrency:
+  group: portfolio-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
-  # Deze waarden zet je in GitHub: Settings > Secrets and variables > Actions > Variables.
-  ACR_NAME: ${{ vars.ACR_NAME }}
-  RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
-  API_APP: ${{ vars.API_APP }}
-  WEB_APP: ${{ vars.WEB_APP }}
+  API_PROJECT: PortfolioApi/PortfolioApi.csproj
+  TEST_PROJECT: PortfolioApi.Tests/PortfolioApi.Tests.csproj
+  DB_CONTEXT: PortfolioDbContext
 
 jobs:
-  # ---------- 1. Controleren: backendtests en React-build ----------
+  # ---------- 1. Controleren: bestaande xUnit-tests en React-productiebuild ----------
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
-
-      - name: Backendtests (xUnit)
-        run: dotnet test PortfolioApi.slnx -c Release
-
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-
-      - name: React-productiebuild
+      - name: Bestaande xUnit-tests
+        run: dotnet test "$TEST_PROJECT" -c Release
+      - name: React-build
         working-directory: frontend
         run: |
           npm ci
           npm run build
 
-  # ---------- 2. Publiceren: twee images bouwen en naar de registry (ACR) sturen ----------
+  # ---------- 2. Publiceren: twee images bouwen en in Azure Container Registry zetten ----------
   publish:
     needs: verify
-    # Alleen vanaf main, en pas als Azure is ingericht (variabele AZURE_DEPLOY = true).
-    if: github.ref == 'refs/heads/main' && vars.AZURE_DEPLOY == 'true'
+    # Zet deze repositoryvariabele pas op true na de stappen in docs/AZURE_STAPPEN.md.
+    if: vars.ENABLE_AZURE_DEPLOYMENT == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    environment: azure
+    permissions:
+      contents: read
+      id-token: write          # inloggen bij Azure zonder wachtwoord (OIDC)
     steps:
       - uses: actions/checkout@v7
-
       - uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
-      - name: Inloggen bij de registry
+      - name: Aanmelden bij ACR
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
         run: az acr login --name "$ACR_NAME"
+      - uses: docker/setup-buildx-action@v4
+      - name: API-image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: PortfolioApi/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ vars.ACR_LOGIN_SERVER }}/portfolio-api:${{ github.sha }}
+      - name: React-image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: frontend/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ vars.ACR_LOGIN_SERVER }}/portfolio-web:${{ github.sha }}
 
-      - name: API-image bouwen en pushen
-        run: |
-          docker build -f PortfolioApi/Dockerfile -t "$ACR_NAME.azurecr.io/portfolio-api:$GITHUB_SHA" .
-          docker push "$ACR_NAME.azurecr.io/portfolio-api:$GITHUB_SHA"
-
-      - name: Frontend-image bouwen en pushen
-        run: |
-          docker build -f frontend/Dockerfile -t "$ACR_NAME.azurecr.io/portfolio-web:$GITHUB_SHA" .
-          docker push "$ACR_NAME.azurecr.io/portfolio-web:$GITHUB_SHA"
-
-  # ---------- 3. Uitrollen: Azure Container Apps de nieuwe images laten gebruiken ----------
+  # ---------- 3. Uitrollen: migraties uitvoeren en de Container Apps bijwerken ----------
   deploy:
     needs: publish
     runs-on: ubuntu-latest
+    environment: azure
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+      SQL_SERVER: ${{ vars.SQL_SERVER }}
+      API_APP: ${{ vars.API_APP }}
+      WEB_APP: ${{ vars.WEB_APP }}
+      ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+      ConnectionStrings__PortfolioDb: ${{ secrets.DB_CONNECTION }}
+      DB_CONNECTION: ${{ secrets.DB_CONNECTION }}
+      FIREWALL_RULE: gh-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
       - uses: azure/login@v3
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
-      # De API past bij het opstarten zelf de EF Core-migraties toe (Database__MigrateOnStartup).
+      - name: Tijdelijke toegang voor deze runner
+        run: |
+          set -euo pipefail
+          RUNNER_IP=$(curl -4fsS https://api.ipify.org)
+          az sql server firewall-rule create \
+            --resource-group "$RESOURCE_GROUP" --server "$SQL_SERVER" \
+            --name "$FIREWALL_RULE" \
+            --start-ip-address "$RUNNER_IP" --end-ip-address "$RUNNER_IP" \
+            --output none
+      - name: EF Core-migraties uitvoeren
+        run: |
+          set -euo pipefail
+          dotnet tool restore
+          mkdir -p out
+          dotnet ef migrations bundle \
+            --project "$API_PROJECT" --startup-project "$API_PROJECT" \
+            --context "$DB_CONTEXT" --configuration Release \
+            --self-contained --target-runtime linux-x64 --output out/efbundle
+          cp "$(dirname "$API_PROJECT")/appsettings.json" out/appsettings.json
+          cd out
+          ./efbundle --connection "$DB_CONNECTION"
+      - name: Tijdelijke toegang opruimen
+        if: always()
+        run: |
+          az sql server firewall-rule delete \
+            --resource-group "$RESOURCE_GROUP" --server "$SQL_SERVER" \
+            --name "$FIREWALL_RULE" --output none
       - name: Nieuwe API-versie
         run: |
+          az containerapp ingress enable -g "$RESOURCE_GROUP" -n "$API_APP" \
+            --type internal --target-port 8080 --transport auto --output none
           az containerapp update -g "$RESOURCE_GROUP" -n "$API_APP" \
-            --image "$ACR_NAME.azurecr.io/portfolio-api:$GITHUB_SHA"
-
+            --image "$ACR_LOGIN_SERVER/portfolio-api:$GITHUB_SHA" --output none
       - name: Nieuwe frontend-versie
         run: |
+          set -euo pipefail
+          API_HOST=$(az containerapp show -g "$RESOURCE_GROUP" -n "$API_APP" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+          az containerapp ingress enable -g "$RESOURCE_GROUP" -n "$WEB_APP" \
+            --type external --target-port 8080 --transport auto --output none
           az containerapp update -g "$RESOURCE_GROUP" -n "$WEB_APP" \
-            --image "$ACR_NAME.azurecr.io/portfolio-web:$GITHUB_SHA"
+            --image "$ACR_LOGIN_SERVER/portfolio-web:$GITHUB_SHA" \
+            --set-env-vars "API_ORIGIN=https://$API_HOST" --output none
+      - name: URL in de workflow tonen
+        run: |
+          WEB_HOST=$(az containerapp show -g "$RESOURCE_GROUP" -n "$WEB_APP" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+          printf 'Website: https://%s\n' "$WEB_HOST" >> "$GITHUB_STEP_SUMMARY"

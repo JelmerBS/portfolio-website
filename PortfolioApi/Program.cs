@@ -29,8 +29,9 @@ builder.Services.AddAntiforgery(options =>
     options.Cookie.Name = "portfolio.csrf";
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Strict;
-    // SameAsRequest: Secure zodra het verzoek via HTTPS binnenkwam. In Azure is dat zo: de API weet dat via
-    // de X-Forwarded-Proto-header (ASPNETCORE_FORWARDEDHEADERS_ENABLED=true). "Always" zou bij http een fout geven.
+    // SameAsRequest: Secure zodra het verzoek via HTTPS binnenkwam. In Azure komt het verzoek via de HTTPS-ingress
+    // van de API; met ASPNETCORE_FORWARDEDHEADERS_ENABLED=true herkent ASP.NET Core dat (zoals in MovieLab).
+    // "Always" zou lokaal in Docker (http) een fout geven bij het maken van het token.
     options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
 });
 

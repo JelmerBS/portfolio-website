@@ -1,5 +1,7 @@
 # Portfolio Jelmer van den Bos – React + ASP.NET Core + SQL Server
 
+Docker, GitHub Actions en Azure volgen het lesvoorbeeld **MovieLab (les 11/12)**, aangepast voor SQL Server / Azure SQL Database.
+
 Mijn portfolio-website (WPFW, opdrachten 3–6):
 
 | Map | Wat |
@@ -52,8 +54,8 @@ Mijn portfolio-website (WPFW, opdrachten 3–6):
 
 ### Cookies en CSRF (aandachtspunten voor deployment)
 - **Secure**: de inlogcookie wordt alleen via HTTPS verstuurd (`CookieSecurePolicy.Always`; alleen in de tests via http uitgezonderd).
-  De antiforgery-cookie is Secure zodra het verzoek via HTTPS binnenkomt (`SameAsRequest`). Online zit de API achter
-  Nginx en de Azure-ingress; met `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` leest de API uit `X-Forwarded-Proto` dat de bezoeker HTTPS gebruikt.
+  De antiforgery-cookie is Secure zodra het verzoek via HTTPS binnenkomt (`SameAsRequest`). Online roept Nginx de API via
+  de interne HTTPS-ingress aan; met `ASPNETCORE_FORWARDEDHEADERS_ENABLED=true` herkent de API dat HTTPS-schema (zoals in MovieLab).
 - **Swagger**: schrijfacties via Swagger hebben nu ook een CSRF-token nodig; gebruik daarvoor de website.
 - **HttpOnly**: JavaScript kan de cookies niet uitlezen.
 - **SameSite**: Lax voor de inlogcookie, Strict voor de antiforgery-cookie.
@@ -111,10 +113,14 @@ Daarna gaat elke nieuwe versie via **GitHub Actions** (`.github/workflows/ci-cd.
 | Job | Wat | Wanneer |
 |---|---|---|
 | `verify` | `dotnet test` + `npm ci` / `npm run build` | bij elke push en pull request |
-| `publish` | twee images bouwen en pushen naar Azure Container Registry (tag = commit) | na geslaagde verify, alleen op `main` |
-| `deploy` | Azure Container Apps bijwerken naar de nieuwe images | na publish |
+| `publish` | twee images bouwen en pushen naar Azure Container Registry (tag = commit) | na geslaagde verify, op `main`, als `ENABLE_AZURE_DEPLOYMENT=true` |
+| `deploy` | tijdelijke firewallregel → EF Core-migratiebundle op Azure SQL → Container Apps bijwerken | na publish |
 
 **Opnieuw publiceren:** commit en push naar `main` (of start de workflow handmatig via **Actions → Run workflow**).
 De database blijft bestaan; alleen de containers worden vervangen. Opnieuw inloggen na een publicatie kan nodig zijn.
 
-**Geheimen** (connectionstring, wachtwoorden Editor/Admin) staan als *secrets* in Azure Container Apps, niet in de repository.
+**Migraties:** lokaal in Docker past de API ze bij het opstarten toe (`Database__MigrateOnStartup=true`).
+Op Azure doet de workflow dat met een EF Core-migratiebundle, net als in MovieLab.
+
+**Geheimen** (connectionstring, wachtwoorden Editor/Admin) staan als *secrets* in Azure Container Apps
+en als GitHub-environment-secret `DB_CONNECTION`, niet in de repository.

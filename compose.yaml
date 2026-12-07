@@ -29,8 +29,6 @@ services:
       dockerfile: PortfolioApi/Dockerfile
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      # De API staat achter Nginx: lees X-Forwarded-Proto zodat de API weet of de bezoeker HTTPS gebruikt.
-      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
       # "db" is de servicenaam: binnen het Compose-netwerk is dat de hostnaam van de database.
       ConnectionStrings__PortfolioDb: "Server=db,1433;Database=PortfolioDb;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True"
       # Tabellen aanmaken met de EF Core-migraties bij het opstarten.
@@ -50,7 +48,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile
     environment:
-      API_URL: http://api:8080
+      API_ORIGIN: http://api:8080
     ports:
       # De enige poort voor de browser: http://localhost:8080
       - "127.0.0.1:8080:8080"
