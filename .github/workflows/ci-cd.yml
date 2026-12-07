@@ -1,0 +1,95 @@
+# Eén workflow met drie jobs: verify -> publish -> deploy.
+# Een mislukte test of build in verify blokkeert publish en deploy.
+name: Portfolio CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:        # handmatig starten via het tabblad Actions
+
+# id-token: write is nodig om zonder wachtwoord bij Azure in te loggen (OIDC).
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  # Deze waarden zet je in GitHub: Settings > Secrets and variables > Actions > Variables.
+  ACR_NAME: ${{ vars.ACR_NAME }}
+  RESOURCE_GROUP: ${{ vars.RESOURCE_GROUP }}
+  API_APP: ${{ vars.API_APP }}
+  WEB_APP: ${{ vars.WEB_APP }}
+
+jobs:
+  # ---------- 1. Controleren: backendtests en React-build ----------
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Backendtests (xUnit)
+        run: dotnet test PortfolioApi.slnx -c Release
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: React-productiebuild
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  # ---------- 2. Publiceren: twee images bouwen en naar de registry (ACR) sturen ----------
+  publish:
+    needs: verify
+    # Alleen vanaf main, en pas als Azure is ingericht (variabele AZURE_DEPLOY = true).
+    if: github.ref == 'refs/heads/main' && vars.AZURE_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Inloggen bij de registry
+        run: az acr login --name "$ACR_NAME"
+
+      - name: API-image bouwen en pushen
+        run: |
+          docker build -f PortfolioApi/Dockerfile -t "$ACR_NAME.azurecr.io/portfolio-api:$GITHUB_SHA" .
+          docker push "$ACR_NAME.azurecr.io/portfolio-api:$GITHUB_SHA"
+
+      - name: Frontend-image bouwen en pushen
+        run: |
+          docker build -f frontend/Dockerfile -t "$ACR_NAME.azurecr.io/portfolio-web:$GITHUB_SHA" .
+          docker push "$ACR_NAME.azurecr.io/portfolio-web:$GITHUB_SHA"
+
+  # ---------- 3. Uitrollen: Azure Container Apps de nieuwe images laten gebruiken ----------
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # De API past bij het opstarten zelf de EF Core-migraties toe (Database__MigrateOnStartup).
+      - name: Nieuwe API-versie
+        run: |
+          az containerapp update -g "$RESOURCE_GROUP" -n "$API_APP" \
+            --image "$ACR_NAME.azurecr.io/portfolio-api:$GITHUB_SHA"
+
+      - name: Nieuwe frontend-versie
+        run: |
+          az containerapp update -g "$RESOURCE_GROUP" -n "$WEB_APP" \
+            --image "$ACR_NAME.azurecr.io/portfolio-web:$GITHUB_SHA"

@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>PortfolioApi</RootNamespace>
+    <!-- Id van de lokale user-secrets (wachtwoorden testgebruikers). Dit is GEEN geheim. -->
+    <UserSecretsId>ef62210c-2610-4ad9-9212-5ff769c906d8</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Swagger UI (zit vanaf .NET 9 niet meer standaard in de template) -->
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.*" />
+    <!-- EF Core met de SQL Server-provider -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.*" />
+    <!-- ASP.NET Core Identity: gebruikers, wachtwoorden en rollen opslaan via EF Core -->
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.*" />
+    <!-- Nodig voor 'dotnet ef migrations add' en 'dotnet ef database update' -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.*">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+</Project>

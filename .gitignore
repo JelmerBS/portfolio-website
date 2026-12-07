@@ -1,0 +1,21 @@
+# Geheimen
+.env
+
+# .NET
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+
+# Node / Vite
+node_modules/
+dist/
+
+# Overig
+.DS_Store
+
+# Eigen studienotities en dossier (niet in de repository)
+Opdracht4_*
+_opdracht4_concept/
+*.docx
