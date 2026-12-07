@@ -120,6 +120,8 @@ jobs:
         run: |
           set -euo pipefail
           dotnet tool restore
+          # Packages ophalen voor Linux, anders kan de migratiebundle niet bouwen.
+          dotnet restore "$API_PROJECT" -r linux-x64
           mkdir -p out
           dotnet ef migrations bundle \
             --project "$API_PROJECT" --startup-project "$API_PROJECT" \
